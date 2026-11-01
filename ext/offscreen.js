@@ -239,11 +239,13 @@ function handleOverride(action) {
   let changed = false;
   if (action === 'toggle') changed = controller.toggle(lastDecision.muted, presence);
   else if (action === 'wrong') changed = controller.toggle(lastDecision.muted, presence, true);
+  else if (action === 'mark-ad') changed = controller.markAd(presence);
   else if (action === 'pause') changed = controller.setAuto(false);
   else if (action === 'resume') changed = controller.setAuto(true);
   else if (action === 'toggle-auto') changed = controller.setAuto(!controller.autoEnabled);
   applyMute();
   const flash = action === 'wrong' ? 'Thanks, logged as a mistake' :
+    action === 'mark-ad' && controller.learningMarkedAd ? 'Muted: learning this commercial' :
     action === 'toggle' && controller.learningAd && scoreboardGone() ? 'Muted: learning this commercial' : action === 'pause' || (action === 'toggle-auto' && !controller.autoEnabled) ? 'Auto-mute paused' : action === 'resume' || action === 'toggle-auto' ? 'Auto-mute resumed' : null;
   pushState(flash ? { flash } : {});
   return changed;
@@ -350,7 +352,9 @@ async function sampleAudio(s) {
       const confident = lastDecision.muted && (lastDecision.absentSecs || 0) >= AD_BANK_CONFIDENT_S &&
         audioGame != null && audioGame <= AD_BANK_CONFIDENT_GAME;
       const autoAd = notShow && ((lastDecision.absentSecs || 0) >= AD_BANK_ABSENT_S || confident);
-      const adLike = autoAd || (controller.learningAd && scoreboardGone());
+      // Mark ad: you said it's a commercial, so it's learned unless the scoreboard is clearly up.
+      const marked = controller.learningMarkedAd && !(graphicsPresence() >= 0.6);
+      const adLike = autoAd || marked || (controller.learningAd && scoreboardGone());
       if (adLike) banks.add('ad', res.embedding);
       const two = banks.score(res.embedding);
       const fp = fingerprint(res.embedding);
@@ -407,8 +411,9 @@ function record() {
   };
   const d = decision.step(signals);
   lastDecision = d;
-  // Don't learn the scoreboard from a commercial: start the learning window over once it's muted.
-  if (!v.learned && d.muted) overlay.resetStats();
+  // Don't learn the scoreboard from a commercial: start the learning window over once it's muted
+  // (by the detector, or by you with Mark ad).
+  if (!v.learned && (d.muted || controller.learningMarkedAd)) overlay.resetStats();
   if (!v.learned || !d.absentSecs || d.muted) lostSecs = 0;
   else if (d.gameAudio != null && d.gameAudio >= LOST_GAME_AUDIO) lostSecs++;
   if (lostSecs >= LOST_SCOREBOARD_S) {

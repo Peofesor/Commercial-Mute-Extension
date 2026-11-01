@@ -49,7 +49,8 @@
   const REGION_CELL = 6; // px: overlay pixels closer than ~this belong to the same graphic
   const MIN_REGION = 12; // px: smaller clusters are noise
   const MAX_REGIONS = 6;
-  // Roles: the biggest graphic is the scoreboard; a compact graphic near a corner is the channel logo.
+  // Roles: the biggest graphic is the scoreboard; the smallest compact graphic apart from it (near a corner
+  // first) is the channel logo.
   // Each is tracked on its own, so the logo can carry the decision while the score bar is hidden or
   // relearned after a layout change.
   const LOGO_ASPECT = 4.5; // logo box at most this much wider than tall (or taller than wide). Wordmarks
@@ -357,12 +358,15 @@
       if (!logos.length) {
         const free = rs.filter((r) => userRole(r) == null);
         let logo = this.logoBox ? free.find((r) => overlaps(r.box, this.logoBox)) : null;
-        // The biggest group of graphics is the scoreboard (graphics not apart from each other form a group: a
-        // score bar is often learned as several boxes, each smaller than the logo), unless it's the only
-        // graphic and logo-sized.
+        // The group of graphics with the biggest box is the scoreboard (graphics not apart from each other form
+        // a group: a score bar is often learned as several boxes, each smaller than the logo), unless it's the
+        // only graphic and logo-sized. Of the graphics apart from it, the smallest box is the logo, one near
+        // a corner first.
         if (!logo) {
           const main = this.mainGroup();
-          logo = free.find((r) => this.logoShaped(r) && (!main.includes(r) ? main.every((m) => this.apart(r.box, m.box)) : rs.length === 1 && r.ks.length < SMALL_MASK));
+          const apartFromMain = free.filter((r) => !main.includes(r) && this.logoShaped(r, false) && main.every((m) => this.apart(r.box, m.box)))
+            .sort((a, b) => this.logoShaped(b) - this.logoShaped(a) || boxArea(a.box) - boxArea(b.box));
+          logo = apartFromMain[0] || (rs.length === 1 && free[0] && this.logoShaped(free[0]) && free[0].ks.length < SMALL_MASK ? free[0] : null);
         }
         logos = logo ? [logo] : [];
       }
@@ -445,27 +449,32 @@
       if (add.length) this.addToMask(add, { luma, edge, tol });
     }
 
-    // Regions linked by not being apart(), transitively; returns the group with the most pixels.
+    // Regions linked by not being apart(), transitively; returns the group with the biggest box around
+    // it (a solid logo can have more learned pixels than a thin, see-through score bar).
     mainGroup() {
       const rs = this.regions, group = rs.map((r, i) => i);
       const find = (i) => (group[i] === i ? i : (group[i] = find(group[i])));
       for (let a = 0; a < rs.length; a++) for (let b = a + 1; b < rs.length; b++) {
         if (!this.apart(rs[a].box, rs[b].box)) group[find(a)] = find(b);
       }
-      const size = new Map();
-      rs.forEach((r, i) => size.set(find(i), (size.get(find(i)) || 0) + r.ks.length));
+      const boxes = new Map();
+      rs.forEach((r, i) => {
+        const g = find(i), b = boxes.get(g);
+        boxes.set(g, b ? { x0: Math.min(b.x0, r.box.x0), y0: Math.min(b.y0, r.box.y0), x1: Math.max(b.x1, r.box.x1), y1: Math.max(b.y1, r.box.y1) } : r.box);
+      });
       let best = null;
-      for (const [g, n] of size) if (best == null || n > size.get(best)) best = g;
+      for (const [g, b] of boxes) if (best == null || boxArea(b) > boxArea(boxes.get(best))) best = g;
       return rs.filter((r, i) => find(i) === best);
     }
 
-    logoShaped(r) {
+    // Compact enough for a logo and (unless corner=false) near a corner.
+    logoShaped(r, corner = true) {
       const { rect } = this;
       const bw = r.box.x1 - r.box.x0, bh = r.box.y1 - r.box.y0;
       const cx = ((r.box.x0 + r.box.x1) / 2 - rect.x0) / (rect.x1 - rect.x0);
       const cy = ((r.box.y0 + r.box.y1) / 2 - rect.y0) / (rect.y1 - rect.y0);
-      const corner = (c) => c < LOGO_CORNER || c > 1 - LOGO_CORNER;
-      return bw <= LOGO_ASPECT * bh && bh <= LOGO_ASPECT * bw && corner(cx) && corner(cy);
+      const near = (c) => c < LOGO_CORNER || c > 1 - LOGO_CORNER;
+      return bw <= LOGO_ASPECT * bh && bh <= LOGO_ASPECT * bw && (!corner || (near(cx) && near(cy)));
     }
 
     apart(a, b) {
@@ -688,6 +697,10 @@
       }
       if (!this.prune(hit)) this.checkScoreLost();
     }
+  }
+
+  function boxArea(b) {
+    return (b.x1 - b.x0) * (b.y1 - b.y0);
   }
 
   // A role (scoreboard or channel logo) made of one or more graphics, with its own presence score.

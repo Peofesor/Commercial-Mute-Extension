@@ -8,6 +8,9 @@
 //                                        when the detector (once it mutes too) says the break is over
 //   Wrong!                            -> same as the hotkey, logged as a detector mistake, and (while
 //                                        muted) what's playing is learned as "not a commercial"
+//   Mark ad (badge, while not muted)  -> mute manually like the hotkey, and learn what's playing as a
+//                                        commercial even while the scoreboard isn't learned or gone
+//                                        yet (the first ads of a stream); ends like a mute in a break
 //   Pause                             -> no auto-mute until resumed
 
 (function (root) {
@@ -23,6 +26,7 @@
       this.manualInBreak = false; // manual mute pressed while the scoreboard was gone
       this.detectorCaughtUp = false; // ...and the detector has muted since
       this.wrongSkip = false; // current 'skip' came from Wrong!: what's playing is not a commercial
+      this.markedAd = false; // current 'manual' came from Mark ad: what's playing is a commercial
       this.events = [];
     }
 
@@ -38,6 +42,7 @@
         if (this.manualInBreak && detectorMuted) this.detectorCaughtUp = true;
         if (this.manualInBreak && this.detectorCaughtUp && !detectorMuted) this.override = null;
       }
+      if (this.override !== 'manual') this.markedAd = false;
       const want = this.override === 'manual' ? true : this.override === 'skip' ? false : this.autoEnabled && detectorMuted;
       return this.set(want, want ? 'auto-mute' : 'auto-unmute');
     }
@@ -47,14 +52,30 @@
       if (this.muted) {
         this.override = this.autoEnabled && detectorMuted ? 'skip' : null;
         this.wrongSkip = wrong && this.override === 'skip';
+        this.markedAd = false;
         return this.set(false, wrong ? 'wrong-mute' : 'user-unmute', true);
       }
       this.override = 'manual';
       this.wrongSkip = false;
+      this.markedAd = false;
       this.sawAbsent = presence != null && presence < ABSENT;
       this.manualInBreak = this.sawAbsent;
       this.detectorCaughtUp = false;
       return this.set(true, wrong ? 'wrong-unmute' : 'user-mute', true);
+    }
+
+    // Badge "Mark ad" while not muted: you say a commercial is on. Treated as a mute during a break
+    // even with the scoreboard still up or not learned yet, so it ends once the scoreboard is back
+    // (or the detector catches up and then says the break is over).
+    markAd(presence) {
+      if (this.muted) return false;
+      this.override = 'manual';
+      this.wrongSkip = false;
+      this.markedAd = true;
+      this.sawAbsent = presence == null || presence < ABSENT;
+      this.manualInBreak = true;
+      this.detectorCaughtUp = false;
+      return this.set(true, 'mark-ad', true);
     }
 
     setAuto(on) {
@@ -62,6 +83,7 @@
       this.autoEnabled = on;
       this.override = null;
       this.wrongSkip = false;
+      this.markedAd = false;
       if (on) this.events.push('resumed');
       else this.set(false, 'paused', true);
       return true;
@@ -94,8 +116,13 @@
       return this.override === 'manual' && this.manualInBreak;
     }
 
+    // True while a Mark ad mute lasts: learned as ad sound even without a learned, absent scoreboard.
+    get learningMarkedAd() {
+      return this.learningAd && this.markedAd;
+    }
+
     state() {
-      return { muted: this.muted, autoEnabled: this.autoEnabled, override: this.override };
+      return { muted: this.muted, autoEnabled: this.autoEnabled, override: this.override, markedAd: this.markedAd };
     }
   }
 

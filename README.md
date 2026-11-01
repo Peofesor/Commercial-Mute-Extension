@@ -31,6 +31,7 @@ arrow on Commercial Mute in `chrome://extensions`.
 | Shortcut / button | What it does |
 |---|---|
 | `Alt+Shift+M` / **Unmute** | Unmute now and ignore the rest of this break (or mute now if it isn't muted; during a missed commercial it also learns that ad's sound) |
+| **Mark ad** | Faded button while the sound is on: mute a commercial it missed (the first ones especially) and learn its sound |
 | **Wrong!** | Same, plus it learns from the mistake |
 | `Alt+Shift+P` / **Pause auto** | Turn auto-mute off until you resume |
 

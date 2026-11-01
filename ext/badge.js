@@ -33,6 +33,10 @@
       button.primary { background: #d33; }
       button.primary:hover { background: #e44; }
       .muted { border-color: rgba(221, 51, 51, 0.7); }
+      .mini { padding: 3px; gap: 0; opacity: 0.4; transition: opacity 0.15s; }
+      .mini:hover { opacity: 1; }
+      .mini .icon, .mini .title, .mini .sub { display: none; }
+      .mini .btns { margin-left: 0; }
     </style>
     <div class="box" hidden>
       <span class="icon"></span>
@@ -75,7 +79,7 @@
   function render() {
     place();
     btns.replaceChildren();
-    box.classList.remove('muted');
+    box.classList.remove('muted', 'mini');
     if (!state || state.stopped) {
       box.hidden = true;
       return;
@@ -83,7 +87,7 @@
     if (state.muted) {
       box.classList.add('muted');
       icon.textContent = '🔇';
-      title.textContent = state.override === 'manual' ? 'Muted (by you)' : 'Commercial: muted';
+      title.textContent = state.markedAd ? 'Marked as ad: muted' : state.override === 'manual' ? 'Muted (by you)' : 'Commercial: muted';
       sub.textContent = 'Alt+Shift+M to unmute';
       btns.append(button('Unmute', 'toggle', true), button('Wrong!', 'wrong'), button('Pause auto', 'pause'));
     } else if (flash) {
@@ -97,8 +101,11 @@
       sub.textContent = 'Alt+Shift+P to resume';
       btns.append(button('Resume', 'resume', true));
     } else {
-      box.hidden = true;
-      return;
+      // Sound on: just a faded button, for the commercials it doesn't catch yet (the first ones).
+      box.classList.add('mini');
+      const b = button('Mark ad', 'mark-ad');
+      b.title = 'A commercial is playing: mute it and learn its sound';
+      btns.append(b);
     }
     box.hidden = false;
   }
