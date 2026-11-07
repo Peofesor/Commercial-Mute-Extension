@@ -82,6 +82,7 @@
     box.classList.remove('muted', 'mini');
     if (!state || state.stopped) {
       box.hidden = true;
+      report();
       return;
     }
     if (state.muted) {
@@ -108,7 +109,26 @@
       btns.append(b);
     }
     box.hidden = false;
+    report();
   }
+
+  // The badge is part of the captured tab and stays put, so the detector would learn it as a graphic.
+  // The frame showing it reports where it is (share of the viewport); null once it's gone.
+  let reported = null;
+  function report() {
+    const shown = host.isConnected && !box.hidden;
+    let rect = null;
+    if (shown) {
+      const r = box.getBoundingClientRect(), vw = window.innerWidth || 1, vh = window.innerHeight || 1;
+      if (r.width && r.height) rect = { x0: r.left / vw, y0: r.top / vh, x1: r.right / vw, y1: r.bottom / vh };
+    }
+    const key = rect ? [rect.x0, rect.y0, rect.x1, rect.y1].map((v) => v.toFixed(3)).join() : null;
+    if (key === reported) return;
+    reported = key;
+    chrome.runtime.sendMessage({ target: 'offscreen', type: 'badge-rect', rect }).catch(() => {});
+  }
+  new ResizeObserver(report).observe(box);
+  window.addEventListener('resize', report);
 
   function showFlash(text) {
     flash = text;

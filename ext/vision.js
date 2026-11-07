@@ -49,8 +49,9 @@
   const REGION_CELL = 6; // px: overlay pixels closer than ~this belong to the same graphic
   const MIN_REGION = 12; // px: smaller clusters are noise
   const MAX_REGIONS = 6;
-  // Roles: the biggest graphic is the scoreboard; the smallest compact graphic apart from it (near a corner
-  // first) is the channel logo.
+  // Roles: the scoreboard is the steady, bar-shaped or biggest group of graphics (mainGroup()); the other
+  // graphics are squares, and one of them is the channel logo (smallest at first, then the steadiest, see
+  // trackGraphics()).
   // Each is tracked on its own, so the logo can carry the decision while the score bar is hidden or
   // relearned after a layout change.
   const LOGO_ASPECT = 4.5; // logo box at most this much wider than tall (or taller than wide). Wordmarks
@@ -78,6 +79,15 @@
   const BOX_SHARP_FRAC = 0.7;
   const BOX_MAX_SD = 20;
   const MAX_TOL = 40;
+  // Consistency: in frames where any learned graphic is visible (the broadcast, not a commercial), how often
+  // each one is. The scoreboard and the logo are there nearly all the time; player stats, lower thirds and
+  // other panels come and go, even if they were learned while they happened to be up. Graphics apart from
+  // the scoreboard are "squares"; one of them is the channel logo.
+  const GRAPHIC_ON = 0.7; // presence counted as "visible" for this
+  const GRAPHIC_MIN_FRAMES = 60; // 30 s of broadcast frames before a graphic's share counts
+  const GRAPHIC_WINDOW = 600; // counts halve past 5 min, so the share follows what the stream shows now
+  const GRAPHIC_DROP = 0.4; // visible in fewer of those frames: comes and goes, so it's dropped
+  const SQUARE_SWAP = 0.15; // another square must be visible this much more often to take over the logo
   const SCORE_GONE = 0.2; // score bar presence below this...
   const SCORE_LOST_FRAMES = 120; // ...for 60 s while the logo is visible: the score bar changed, drop it
 
@@ -86,6 +96,9 @@
       this.w = opts.width || 320;
       this.h = opts.height || 180;
       this.learnFrames = opts.learnFrames || 60; // 30 s at 2 fps
+      // Pixels covered by the extension's own on-screen badge (setIgnore): it's in the captured tab and
+      // stays put, so it would look like a graphic. Kept across reset(): the badge doesn't move with the stream.
+      this.ignore = new Uint8Array(this.w * this.h);
       this.reset();
     }
 
@@ -134,6 +147,8 @@
       this.boxLearning = []; // of those, the ones being watched (boxLearn)
       this.boxFound = null; // pixels learned from them
       this.dropped = 0; // score bars dropped because they changed (SCORE_LOST_FRAMES)
+      this.logoSwaps = 0; // logo moved to a square that's visible more consistently (trackGraphics)
+      this.noiseDropped = 0; // graphics dropped for coming and going (GRAPHIC_DROP)
     }
 
     resetStats() {
@@ -203,7 +218,9 @@
         bgIn: this.learned ? Math.max(0, Math.ceil((this.learnFrames - this.frames) / 2)) : null,
         maskBox: this.maskBox,
         persistentPx: this.persistentPx,
-        regions: this.regions.map((r) => ({ box: r.box, size: r.ks.length, presence: r.presence, role: r.role })),
+        regions: this.regions.map((r) => ({ box: r.box, size: r.ks.length, presence: r.presence, role: r.role, shown: this.shown(r) })),
+        logoSwaps: this.logoSwaps,
+        noiseDropped: this.noiseDropped,
         scorePresence: this.scoreRole ? this.scoreRole.presence : null,
         scoreBox: this.scoreRole ? this.scoreRole.box : null,
         scoreSize: this.scoreRole ? this.scoreRole.ks.length : 0,
@@ -332,7 +349,17 @@
       this.tplLuma = tplLuma;
       this.tplEdge = tplEdge;
       this.maskBox = { x0: bx0, y0: by0, x1: bx1 + 1, y1: by1 + 1 };
+      const old = this.regions;
       this.regions = this.findRegions(mask);
+      // Keep each graphic's visibility counts across rebuilds (the old graphic it overlaps most).
+      for (const r of this.regions) {
+        let best = null, bestA = 0;
+        for (const o of old) {
+          const a = overlapArea(r.box, o.box);
+          if (a > bestA) { best = o; bestA = a; }
+        }
+        if (best) { r.seen = best.seen; r.on = best.on; r.presence = best.presence; }
+      }
       // Pixels in no graphic (fragments under MIN_REGION, or past MAX_REGIONS) are dropped: they'd count
       // nowhere, and the background search skips learned pixels, so a logo caught only as a fragment
       // during learning would never be found.
@@ -355,26 +382,50 @@
       // Boxes set in the debug panel decide for the graphics inside them; the rest go by the rules below.
       const userRole = (r) => (this.userBoxes ? this.userBoxes.find((u) => overlaps(r.box, u.box))?.role ?? null : null);
       let logos = rs.filter((r) => userRole(r) === 'logo');
-      if (!logos.length) {
-        const free = rs.filter((r) => userRole(r) == null);
-        let logo = this.logoBox ? free.find((r) => overlaps(r.box, this.logoBox)) : null;
+      let score;
+      if (this.userBoxes) {
+        score = rs.filter((r) => !logos.includes(r));
+        for (const r of rs) r.role = logos.includes(r) ? 'logo' : 'score';
+      } else {
         // The group of graphics with the biggest box is the scoreboard (graphics not apart from each other form
         // a group: a score bar is often learned as several boxes, each smaller than the logo), unless it's the
-        // only graphic and logo-sized. Of the graphics apart from it, the smallest box is the logo, one near
-        // a corner first.
+        // only graphic and logo-sized. Everything apart from it is a square: the logo once picked stays the
+        // logo (see trackGraphics()), otherwise the smallest compact one is, one near a corner first.
+        let logo = this.logoBox ? rs.find((r) => overlaps(r.box, this.logoBox)) : null;
+        score = this.mainGroup(rs.filter((r) => r !== logo));
+        const squares = rs.filter((r) => r !== logo && !score.includes(r) && score.every((m) => this.apart(r.box, m.box)));
         if (!logo) {
-          const main = this.mainGroup();
-          const apartFromMain = free.filter((r) => !main.includes(r) && this.logoShaped(r, false) && main.every((m) => this.apart(r.box, m.box)))
-            .sort((a, b) => this.logoShaped(b) - this.logoShaped(a) || boxArea(a.box) - boxArea(b.box));
-          logo = apartFromMain[0] || (rs.length === 1 && free[0] && this.logoShaped(free[0]) && free[0].ks.length < SMALL_MASK ? free[0] : null);
+          logo = squares.filter((r) => this.logoShaped(r, false) && !this.flickery(r))
+            .sort((a, b) => this.logoShaped(b) - this.logoShaped(a) || boxArea(a.box) - boxArea(b.box))[0] || null;
+          if (!logo && rs.length === 1 && this.logoShaped(rs[0]) && rs[0].ks.length < SMALL_MASK) {
+            logo = rs[0];
+            score = [];
+          }
         }
         logos = logo ? [logo] : [];
+        for (const r of rs) {
+          r.role = r === logo ? 'logo' : score.includes(r) ? 'score' : squares.includes(r) ? 'square' : 'other';
+        }
       }
-      for (const r of rs) r.role = logos.includes(r) ? 'logo' : 'score';
-      const score = rs.filter((r) => !logos.includes(r));
+      const prevScore = this.scoreRole;
       this.logoRole = logos.length ? newRole(logos) : null;
+      // Visibility carries over, so a reshuffle doesn't read as "gone" for a frame.
+      if (this.logoRole && logos.length === 1) this.logoRole.presence = logos[0].presence;
       this.logoBox = this.logoRole ? this.logoRole.box : null;
       this.scoreRole = score.length ? newRole(score) : null;
+      if (this.scoreRole && prevScore) this.scoreRole.presence = prevScore.presence;
+    }
+
+    // Areas (frame coordinates) covered by the extension's badge, [{ x0, y0, x1, y1 }]; [] when it's hidden.
+    // They're never learned, and learned pixels under them count as "can't tell" while they're covered.
+    setIgnore(boxes) {
+      const { w, h, ignore } = this;
+      ignore.fill(0);
+      for (const b of boxes || []) {
+        const x0 = Math.max(0, Math.floor(b.x0)), x1 = Math.min(w, Math.ceil(b.x1));
+        const y0 = Math.max(0, Math.floor(b.y0)), y1 = Math.min(h, Math.ceil(b.y1));
+        for (let y = y0; y < y1; y++) ignore.fill(1, y * w + x0, y * w + Math.max(x0, x1));
+      }
     }
 
     // Boxes edited in the debug panel (320x180 frame coordinates), [{ role: 'score' | 'logo', box }]:
@@ -449,22 +500,81 @@
       if (add.length) this.addToMask(add, { luma, edge, tol });
     }
 
-    // Regions linked by not being apart(), transitively; returns the group with the biggest box around
-    // it (a solid logo can have more learned pixels than a thin, see-through score bar).
-    mainGroup() {
-      const rs = this.regions, group = rs.map((r, i) => i);
+    // Regions linked by not being apart(), transitively, form groups; returns the one that is the scoreboard:
+    // one that stays on (not flickery()) first, then a bar-shaped one (wider than a logo can be), then the one
+    // with the biggest box around it (a solid logo can have more learned pixels than a thin, see-through
+    // score bar). So a big player-stats panel learned while it was up loses to the score bar once it's seen
+    // coming and going.
+    mainGroup(rs = this.regions) {
+      const group = rs.map((r, i) => i);
       const find = (i) => (group[i] === i ? i : (group[i] = find(group[i])));
       for (let a = 0; a < rs.length; a++) for (let b = a + 1; b < rs.length; b++) {
         if (!this.apart(rs[a].box, rs[b].box)) group[find(a)] = find(b);
       }
-      const boxes = new Map();
+      const groups = new Map();
       rs.forEach((r, i) => {
-        const g = find(i), b = boxes.get(g);
-        boxes.set(g, b ? { x0: Math.min(b.x0, r.box.x0), y0: Math.min(b.y0, r.box.y0), x1: Math.max(b.x1, r.box.x1), y1: Math.max(b.y1, r.box.y1) } : r.box);
+        const g = find(i), o = groups.get(g);
+        if (!o) return groups.set(g, { box: r.box, steady: !this.flickery(r) });
+        o.box = { x0: Math.min(o.box.x0, r.box.x0), y0: Math.min(o.box.y0, r.box.y0), x1: Math.max(o.box.x1, r.box.x1), y1: Math.max(o.box.y1, r.box.y1) };
+        o.steady = o.steady || !this.flickery(r);
       });
+      const bar = (b) => b.x1 - b.x0 > LOGO_ASPECT * (b.y1 - b.y0);
+      const rank = (o) => [+o.steady, +bar(o.box), boxArea(o.box)];
+      const better = (x, y) => { const a = rank(x), b = rank(y); for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
       let best = null;
-      for (const [g, b] of boxes) if (best == null || boxArea(b) > boxArea(boxes.get(best))) best = g;
+      for (const [g, o] of groups) if (best == null || better(o, groups.get(best))) best = g;
       return rs.filter((r, i) => find(i) === best);
+    }
+
+    // Share of the broadcast frames a graphic was visible in; null until GRAPHIC_MIN_FRAMES are counted.
+    shown(r) {
+      return r.seen >= GRAPHIC_MIN_FRAMES ? r.on / r.seen : null;
+    }
+
+    flickery(r) {
+      const s = this.shown(r);
+      return s != null && s < GRAPHIC_DROP;
+    }
+
+    // In frames where any learned graphic is visible (the broadcast, not a commercial), counts how often
+    // each one is. Graphics that come and go (player stats, other panels) are dropped, whatever they were
+    // taken for, and the roles are worked out again. The logo stays the logo unless it shows less and
+    // another square is visible more consistently: over time it moves to what's on screen most of the time.
+    // (A dropped panel can be learned again by the background search if it stays up; it's dropped again.)
+    trackGraphics() {
+      if (this.userBoxes) return;
+      const rs = this.regions;
+      if (!rs.some((r) => r.presence != null && r.presence >= GRAPHIC_ON)) return;
+      for (const r of rs) {
+        if (r.seen >= GRAPHIC_WINDOW) { r.seen /= 2; r.on /= 2; }
+        r.seen++;
+        if (r.presence != null && r.presence >= GRAPHIC_ON) r.on++;
+      }
+      // Never all of them: the steadiest one stays, whatever it is.
+      const steadiest = rs.reduce((a, b) => ((this.shown(b) ?? 1) > (this.shown(a) ?? 1) ? b : a));
+      const noise = rs.filter((r) => r !== steadiest && this.flickery(r));
+      const logo = rs.find((r) => r.role === 'logo');
+      const squares = rs.filter((r) => (r.role === 'square' || r.role === 'logo') && !noise.includes(r));
+      const best = squares.filter((r) => r !== logo && this.logoShaped(r, false) && this.shown(r) != null)
+        .sort((a, b) => this.shown(b) - this.shown(a) || boxArea(a.box) - boxArea(b.box))[0];
+      const logoShown = logo && !noise.includes(logo) ? this.shown(logo) : -1;
+      const swap = best && logoShown != null && this.shown(best) >= logoShown + SQUARE_SWAP ? best : null;
+      // A flickery scoreboard group sitting on a steady one's place: roles change once it's dropped.
+      if (!swap && !noise.length) {
+        const main = this.mainGroup(rs.filter((r) => r !== logo));
+        if (!main.some((r) => r.role !== 'score')) return;
+      }
+      if (swap) {
+        this.logoBox = swap.box;
+        this.logoSwaps++;
+      }
+      if (!noise.length) return this.assignRoles();
+      this.noiseDropped += noise.length;
+      if (noise.includes(logo)) this.logoBox = null;
+      const drop = new Set(noise.flatMap((r) => Array.from(r.ks)));
+      const keep = [];
+      for (let k = 0; k < this.mask.length; k++) if (!drop.has(k)) keep.push(k);
+      this.keepInMask(keep);
     }
 
     // Compact enough for a logo and (unless corner=false) near a corner.
@@ -490,7 +600,7 @@
         if (!role || role.raw < PRUNE_MIN_RAW) continue;
         role.pruneFrames++;
         role.pruneSum += role.raw;
-        for (const k of role.ks) this.hitCount[k] += hit[k];
+        for (const k of role.ks) this.hitCount[k] += hit[k] | this.ignore[this.mask[k]]; // covered: not stale
         if (role.pruneFrames < PRUNE_FRAMES) continue;
         if (role.pruneSum / role.pruneFrames < PRUNE_BELOW) {
           const stale = role.ks.filter((k) => this.hitCount[k] < PRUNE_HIT * role.pruneFrames);
@@ -515,9 +625,10 @@
         if (sr) sr.goneFrames = 0;
         return;
       }
-      if (++sr.goneFrames < SCORE_LOST_FRAMES) return;
+      if (++sr.goneFrames < SCORE_LOST_FRAMES) return false;
       this.keepInMask(Array.from(lr.ks));
       this.dropped++;
+      return true;
     }
 
     // Snapshot of the four corners for exported logs: what the search saw, per pixel, so a missed
@@ -626,6 +737,7 @@
         const cornerY = y < rect.y0 + chh || y >= rect.y1 - chh;
         for (let x = rect.x0; x < rect.x1; x++) {
           const i = y * w + x;
+          if (this.ignore[i]) continue;
           if (stillCount[i] >= stillFrac * n && sharpCount[i] >= SHARP_FRAC * n) cand[i] = 1;
           else if (cornerY && (x < rect.x0 + cw || x >= rect.x1 - cw) &&
             ((stillCount[i] >= CORNER_STILL_FRAC * n && stillEdge[i] >= CORNER_EDGE * stillCount[i]) ||
@@ -656,6 +768,10 @@
       const unsure = new Uint8Array(mask.length);
       for (let k = 0; k < mask.length; k++) {
         const i = mask[k];
+        if (this.ignore[i]) {
+          unsure[k] = 1;
+          continue;
+        }
         if (Math.abs(gray[i] - tplLuma[k]) >= this.tol[i]) continue;
         if (edges[i] >= EDGE_KEEP * tplEdge[k]) {
           match++;
@@ -695,12 +811,16 @@
           tplEdge[k] += ADAPT * (edges[i] - tplEdge[k]);
         }
       }
-      if (!this.prune(hit)) this.checkScoreLost();
+      if (!this.prune(hit) && !this.checkScoreLost()) this.trackGraphics();
     }
   }
 
   function boxArea(b) {
     return (b.x1 - b.x0) * (b.y1 - b.y0);
+  }
+
+  function overlapArea(a, b) {
+    return Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
   }
 
   // A role (scoreboard or channel logo) made of one or more graphics, with its own presence score.
@@ -758,7 +878,7 @@
           const x = mask[k] % w, y = (mask[k] / w) | 0;
           x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
         }
-        return { ks: Int32Array.from(ks), box: { x0, y0, x1: x1 + 1, y1: y1 + 1 }, presence: null };
+        return { ks: Int32Array.from(ks), box: { x0, y0, x1: x1 + 1, y1: y1 + 1 }, presence: null, seen: 0, on: 0 };
       });
   };
 
@@ -771,7 +891,7 @@
     for (let y = rect.y0; y < rect.y1; y++) {
       for (let x = rect.x0; x < rect.x1; x++) {
         const i = y * w + x;
-        if (!inMask[i] && edges[i] > SHARP && Math.abs(gray[i] - prev[i]) < PERSIST_DIFF) {
+        if (!inMask[i] && !this.ignore[i] && edges[i] > SHARP && Math.abs(gray[i] - prev[i]) < PERSIST_DIFF) {
           if (streak[i] < 65535) streak[i]++;
           if (streak[i] >= PERSIST_FRAMES) count++;
         } else streak[i] = 0;

@@ -64,6 +64,9 @@ at `chrome://extensions/shortcuts`.
   sound without the scoreboard and relearns it.
 - It tracks the scoreboard and the channel logo separately (yellow and magenta boxes in the debug
   panel). Either one on screen counts as game, so a replay that hides the score bar stays on.
+  Graphics that only show up now and then (player stats, lower thirds) are dropped after about 30 s,
+  and the channel logo moves to whichever small graphic is on screen most of the time.
+  Its own on-screen badge is left out of what it learns.
 - Switched to another stream or channel? Opening a different page relearns everything on its own.
   Inside the same player, press `Alt+Shift+N`.
 

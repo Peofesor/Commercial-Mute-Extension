@@ -103,7 +103,7 @@ function showRecord(r) {
   $('showAudio').textContent = r.learningShow ? 'learning…' : r.showAudio == null ? '–' : fmtPct(r.showAudio);
   const search = r.bgIn == null ? '' : ` · next search in ${r.bgIn} s${r.bgLast ? `, last: ${r.bgLast}` : ''}`;
   $('logo').textContent = r.logoPresence == null ? (r.learned ? `not found${search}` : 'not found')
-    : r.logoIgnored ? 'ignored (stays on during ads)' : fmtPct(r.logoPresence);
+    : r.logoIgnored ? 'ignored (stays on during ads)' : fmtPct(r.logoPresence) + logoNote(r);
   $('persist').textContent = r.persistentPx == null ? '–' : `${r.persistentPx} px`;
   $('ocrHit').textContent = r.ocrHit ? (r.ocrWords || []).join(', ') : 'none';
   $('show').textContent = fmtPct(r.showScore);
@@ -287,13 +287,25 @@ const FRAME_W = 320, FRAME_H = 180; // detector frame; the preview shows it at 1
 const HANDLE = 7; // px on screen: grab distance for corners and edges
 let edit = null; // { boxes: [{ role, box }], sel, drag, adding }
 
+// How consistently the logo was visible while the scoreboard was up, the other squares, swaps and noise dropped.
+function logoNote(r) {
+  const gs = r.regions || [], logo = gs.find((g) => g.role === 'logo'), sq = gs.filter((g) => g.role === 'square');
+  const parts = [];
+  if (logo && logo.shown != null) parts.push(`on ${fmtPct(logo.shown)} of the time`);
+  if (sq.length) parts.push(`${sq.length} other square${sq.length > 1 ? 's' : ''} (${sq.map((g) => (g.shown == null ? '…' : fmtPct(g.shown))).join(', ')})`);
+  if (r.logoSwaps) parts.push(`switched ${r.logoSwaps}×`);
+  if (r.noiseDropped) parts.push(`${r.noiseDropped} dropped as noise`);
+  return parts.length ? ` · ${parts.join(' · ')}` : '';
+}
+
 function startEdit() {
   const r = history[history.length - 1];
   if (!r || !r.learned) {
     $('drawHint').textContent = 'Wait until the scoreboard is learned';
     return;
   }
-  const src = r.userBoxes && r.userBoxes.length ? r.userBoxes : (r.regions || []).map((g) => ({
+  // Squares that are neither the scoreboard nor the logo aren't offered (Apply drops them; add a box to keep one).
+  const src = r.userBoxes && r.userBoxes.length ? r.userBoxes : (r.regions || []).filter((g) => !g.role || g.role === 'score' || g.role === 'logo').map((g) => ({
     role: g.role || 'score',
     box: { x0: g.box.x0 - 1, y0: g.box.y0 - 1, x1: g.box.x1 + 1, y1: g.box.y1 + 1 },
   }));

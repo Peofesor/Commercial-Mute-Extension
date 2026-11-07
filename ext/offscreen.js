@@ -26,6 +26,8 @@ const previewCanvas = new OffscreenCanvas(FRAME_W, FRAME_H);
 const previewCtx = previewCanvas.getContext('2d');
 
 const overlay = new OverlayDetector({ width: FRAME_W, height: FRAME_H });
+const BADGE_PAD = 2; // frame px around the badge left out too (shadow, scaling)
+const badgeRects = new Map(); // frameId -> where the badge is in that frame (share of the viewport)
 const audioClassifier = new AudioClassifier();
 const audioProfile = new GameAudioProfile();
 // Learned from Wrong! presses. Few samples, so it is stricter: only a close match counts.
@@ -259,6 +261,8 @@ function stop() {
   s.stream.getTracks().forEach((t) => t.stop());
   s.audioCtx.close();
   video.srcObject = null;
+  badgeRects.clear();
+  overlay.setIgnore([]);
   chrome.runtime.sendMessage({ target: 'sw', type: 'state', tabId: s.tabId, stopped: true }).catch(() => {});
   controller.muted = false;
   controller.override = null;
@@ -472,7 +476,9 @@ function record() {
     bgIn: v.bgIn ?? null,
     scoreSize: v.scoreSize ?? 0,
     logoSize: v.logoSize ?? 0,
-    regions: v.regions ? v.regions.map((r) => ({ size: r.size, role: r.role, presence: r.presence == null ? null : Math.round(r.presence * 100) / 100, box: r.box })) : null,
+    regions: v.regions ? v.regions.map((r) => ({ size: r.size, role: r.role, presence: r.presence == null ? null : Math.round(r.presence * 100) / 100, shown: r.shown == null ? null : Math.round(r.shown * 100) / 100, box: r.box })) : null,
+    logoSwaps: v.logoSwaps ?? 0,
+    noiseDropped: v.noiseDropped ?? 0,
     absentSecs: d.absentSecs,
     rmsDb: signals.rmsDb,
     crowd: signals.crowd,
@@ -538,11 +544,11 @@ function sendPreview() {
     }
   }
   previewCtx.putImageData(img, 0, 0);
-  // Each learned graphic: scoreboard parts in yellow, the channel logo in magenta.
+  // Each learned graphic: scoreboard parts in yellow, the channel logo in magenta, other squares in grey.
   previewCtx.lineWidth = 1;
   for (const g of overlay.regions) {
     const b = g.box;
-    previewCtx.strokeStyle = g.role === 'logo' ? '#f5f' : '#fd3';
+    previewCtx.strokeStyle = g.role === 'logo' ? '#f5f' : g.role === 'score' ? '#fd3' : '#999';
     previewCtx.strokeRect(b.x0 - 1.5, b.y0 - 1.5, b.x1 - b.x0 + 2, b.y1 - b.y0 + 2);
   }
   const r = overlay.rect;
@@ -596,6 +602,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     case 'reset-sounds':
       resetSounds();
       sendResponse({ ok: true });
+      break;
+    case 'badge-rect':
+      // Where the on-screen badge is (share of the tab), so the detector doesn't take it for a graphic.
+      // One per frame (the badge moves into a fullscreen player iframe), so messages can come in any order.
+      if (msg.rect) badgeRects.set(_sender.frameId ?? 0, msg.rect);
+      else badgeRects.delete(_sender.frameId ?? 0);
+      overlay.setIgnore([...badgeRects.values()].map((r) => ({
+        x0: r.x0 * FRAME_W - BADGE_PAD, y0: r.y0 * FRAME_H - BADGE_PAD,
+        x1: r.x1 * FRAME_W + BADGE_PAD, y1: r.y1 * FRAME_H + BADGE_PAD,
+      })));
       break;
     case 'set-boxes': {
       // Edited in the debug panel: the scoreboard and logo are exactly these areas from now on.
