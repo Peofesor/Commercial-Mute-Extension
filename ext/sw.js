@@ -39,10 +39,14 @@ async function openDebugWindow() {
   await chrome.storage.session.set({ debugWindowId: win.id });
 }
 
-async function setBadge(state) {
+// Toolbar badge, on the stream tab only (set without a tab it shows on every tab). Without a state:
+// cleared, on tabId if given, and the all-tabs one too (e.g. an "ERR" from a failed start).
+async function setBadge(state, tabId = state ? state.tabId : null) {
   const text = !state || state.stopped ? '' : state.muted ? 'MUTE' : state.autoEnabled === false ? 'II' : 'ON';
-  await chrome.action.setBadgeText({ text });
-  await chrome.action.setBadgeBackgroundColor({ color: state && state.muted ? '#d33' : '#2a7' });
+  if (!state || state.stopped) await chrome.action.setBadgeText({ text: '' });
+  if (tabId == null) return;
+  await chrome.action.setBadgeText({ text, tabId }).catch(() => {}); // tab gone
+  await chrome.action.setBadgeBackgroundColor({ color: state && state.muted ? '#d33' : '#2a7', tabId }).catch(() => {});
 }
 
 async function stopCapture() {
@@ -51,9 +55,10 @@ async function stopCapture() {
   } catch {
     // offscreen document not running
   }
+  const { active } = await getState();
   await chrome.storage.session.set({ active: null });
   queueBreak(() => endBreak());
-  await setBadge(null);
+  await setBadge(null, active ? active.tabId : null);
   await chrome.action.setTitle({ title: 'Commercial Mute: click to start on this tab (right-click for debug panel)' });
 }
 
@@ -149,9 +154,11 @@ chrome.contextMenus.onClicked.addListener((info) => {
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg.target !== 'sw') return;
   if (msg.type === 'capture-ended') {
-    chrome.storage.session.set({ active: null });
+    getState().then(({ active }) => {
+      chrome.storage.session.set({ active: null });
+      setBadge(null, active ? active.tabId : null);
+    });
     queueBreak(() => endBreak());
-    setBadge(null);
   } else if (msg.type === 'break-test' && sender.tab) {
     // Options page "Try it": the options tab plays the part of the stream.
     queueBreak(() => (msg.on ? startBreak(sender.tab.id) : endBreak()));
