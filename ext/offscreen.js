@@ -472,6 +472,7 @@ function record() {
     bgLast: v.bgLast ?? null,
     boxLearning: !!v.boxLearning,
     userBoxes: v.userBoxes ?? null,
+    scoreBox: v.scoreBox ?? null,
     boxFound: v.boxFound ?? null,
     bgIn: v.bgIn ?? null,
     scoreSize: v.scoreSize ?? 0,
@@ -544,9 +545,14 @@ function sendPreview() {
     }
   }
   previewCtx.putImageData(img, 0, 0);
-  // Each learned graphic: scoreboard parts in yellow, the channel logo in magenta, other squares in grey.
+  // Each learned graphic: the scoreboard in yellow, the channel logo in magenta, other squares in grey.
+  // A score bar is often learned as several pieces next to each other; found automatically, they're one
+  // group (mainGroup()), so they're drawn as one box around all of them.
   previewCtx.lineWidth = 1;
-  for (const g of overlay.regions) {
+  const oneScoreBox = !overlay.userBoxes && overlay.scoreRole;
+  const drawn = overlay.regions.filter((g) => !(oneScoreBox && g.role === 'score')).map((g) => ({ role: g.role, box: g.box }));
+  if (oneScoreBox) drawn.push({ role: 'score', box: overlay.scoreRole.box });
+  for (const g of drawn) {
     const b = g.box;
     previewCtx.strokeStyle = g.role === 'logo' ? '#f5f' : g.role === 'score' ? '#fd3' : '#999';
     previewCtx.strokeRect(b.x0 - 1.5, b.y0 - 1.5, b.x1 - b.x0 + 2, b.y1 - b.y0 + 2);

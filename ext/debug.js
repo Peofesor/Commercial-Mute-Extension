@@ -305,10 +305,15 @@ function startEdit() {
     return;
   }
   // Squares that are neither the scoreboard nor the logo aren't offered (Apply drops them; add a box to keep one).
-  const src = r.userBoxes && r.userBoxes.length ? r.userBoxes : (r.regions || []).filter((g) => !g.role || g.role === 'score' || g.role === 'logo').map((g) => ({
+  // The scoreboard's pieces (a score bar is often learned as several graphics next to each other) are one
+  // box around all of them, the same group the detector uses.
+  const pad = (b) => ({ x0: b.x0 - 1, y0: b.y0 - 1, x1: b.x1 + 1, y1: b.y1 + 1 });
+  const auto = (r.regions || []).filter((g) => !g.role || g.role === 'logo' || (g.role === 'score' && !r.scoreBox)).map((g) => ({
     role: g.role || 'score',
-    box: { x0: g.box.x0 - 1, y0: g.box.y0 - 1, x1: g.box.x1 + 1, y1: g.box.y1 + 1 },
+    box: pad(g.box),
   }));
+  if (r.scoreBox) auto.unshift({ role: 'score', box: pad(r.scoreBox) });
+  const src = r.userBoxes && r.userBoxes.length ? r.userBoxes : auto;
   edit = { boxes: src.map((u) => ({ role: u.role, box: { ...u.box } })), sel: -1, drag: null, adding: null };
   $('draw').classList.add('on');
   $('editTools').hidden = false;
