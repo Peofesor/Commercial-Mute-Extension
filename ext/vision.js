@@ -25,6 +25,7 @@
   const SMALL_RETRIES = 3; // ...for this many attempts before accepting it
   // Background search after learning: every 30 s of play, graphics that were unchanged in most frames
   // and aren't learned yet (e.g. the score bar, if learning happened during replays) are added.
+  const BG_FRAMES = 60; // 30 s at 2 fps
   const BG_STILL_FRAC = 0.65; // a bit stricter than initial learning, so panels that come and go stay out
   const BG_MIN_REGION = 60; // px: smaller new graphics are ignored
   const BG_MIN_PRESENCE = 0.5; // only search windows where the learned graphics were mostly visible (not ads)
@@ -60,6 +61,7 @@
   const LOGO_GAP = 0.1; // logo at least this share of the video width/height away from the scoreboard, so a
   //                       separate piece of the scoreboard (clock box, team records) isn't taken for it
   const LOGO_ON = 0.8; // logo presence counted as "visible"
+  const LOGO_MAX_SHARE = 0.5; // a logo has at most this share of the scoreboard's learned pixels
   // Corner pass: a white logo over a bright background (court, jerseys, sky) has no edges in those
   // frames, so it misses SHARP_FRAC. In the corners, a pixel that is unchanged in most frames and sharp
   // on average (over the frames it was unchanged) counts too.
@@ -90,19 +92,37 @@
   const SQUARE_SWAP = 0.15; // another square must be visible this much more often to take over the logo
   const SCORE_GONE = 0.2; // score bar presence below this...
   const SCORE_LOST_FRAMES = 120; // ...for 60 s while the logo is visible: the score bar changed, drop it
+  // Per-pixel confidence: whatever stood still while learning (a studio desk, the hosts,
+  // a paused camera) is learned along with the scoreboard. Each learned pixel keeps a running share of
+  // frames it matched (starts at 1, ~20 s memory). Within each graphic, pixels far below its steadiest
+  // ones fade out; only what keeps matching stays. An ad or a hidden score bar lowers the whole graphic
+  // together, so nothing is dropped then (the graphic's own level must stay high).
+  const CONF_ALPHA = 1 / 40;
+  const CONF_REF_PCT = 0.9; // a graphic's level: this percentile of its pixels' confidence
+  const CONF_REF_MIN = 0.6; // only graphics at least this steady right now are cleaned up
+  const CONF_KEEP = 0.4; // pixels below this share of the graphic's level fade out
+  const CONF_EVERY = 10; // check every 5 s
+  const PROVEN = 0.8; // confidence of a pixel that keeps matching...
+  const PROVEN_FRAMES = 240; // ...2 min after it was learned: proven (debug preview only)
 
   class OverlayDetector {
     constructor(opts = {}) {
       this.w = opts.width || 320;
       this.h = opts.height || 180;
-      this.learnFrames = opts.learnFrames || 60; // 30 s at 2 fps
+      // First learning on a stream: 60 s, trusting that most of it is the game (a timeout or a studio
+      // shot in between stays out, as it's unchanged in too few of the frames). Relearning mid-game
+      // (reset({ quick: true }), and retries) takes 30 s: the scoreboard is most likely up by then.
+      this.learnFrames = opts.learnFrames || 120;
+      this.relearnFrames = opts.relearnFrames || 60;
+      this.learnTarget = this.learnFrames;
       // Pixels covered by the extension's own on-screen badge (setIgnore): it's in the captured tab and
       // stays put, so it would look like a graphic. Kept across reset(): the badge doesn't move with the stream.
       this.ignore = new Uint8Array(this.w * this.h);
       this.reset();
     }
 
-    reset() {
+    reset({ quick = false } = {}) {
+      this.learnTarget = quick ? this.relearnFrames : this.learnFrames;
       const n = this.w * this.h;
       this.prev = null;
       this.motion = new Float32Array(n);
@@ -119,6 +139,11 @@
       this.looseEdge = new Float32Array(n);
       this.tol = new Float32Array(n).fill(LUMA_TOL); // per-pixel luma tolerance when scoring
       this.edges = new Float32Array(n);
+      this.conf = new Float32Array(n); // per pixel, see CONF_*
+      this.confTick = 0;
+      this.tick = 0; // frames scored since learning
+      this.addedAt = new Uint32Array(n); // tick a pixel was learned at
+      this.faded = 0; // pixels faded out (CONF_*)
       this.frames = 0;
       this.learned = false;
       this.rect = null;
@@ -174,7 +199,7 @@
       this.sobel(gray);
       if (!this.learned) {
         this.accumulate(gray);
-        if (this.frames >= this.learnFrames) this.finishLearning();
+        if (this.frames >= this.learnTarget) this.finishLearning();
       } else {
         if (this.mask.length) this.score(gray); // empty only while a drawn box is still being learned
         if (this.boxLearning.length) this.boxLearn(gray);
@@ -183,7 +208,7 @@
         // score bar is known (e.g. after the score bar changed).
         const role = this.scoreRole || this.logoRole;
         this.bgPresSum += role ? role.raw ?? role.presence ?? 0 : this.presenceRaw;
-        if (this.frames >= this.learnFrames) {
+        if (this.frames >= BG_FRAMES) {
           this.backgroundSearch();
           this.resetStats();
         }
@@ -204,7 +229,10 @@
       return {
         learned: this.learned,
         frozen: this.frozen,
-        progress: this.learned ? 1 : Math.min(1, this.frames / this.learnFrames),
+        progress: this.learned ? 1 : Math.min(1, this.frames / this.learnTarget),
+        learnSecs: this.learned ? 0 : Math.max(0, Math.ceil((this.learnTarget - this.frames) / 2)),
+        // First learning on a stream (not a quick relearn): trusted to be the game, sound included.
+        trusted: !this.learned && this.learnTarget === this.learnFrames,
         attempts: this.attempts,
         failReason: this.failReason,
         rect: this.rect,
@@ -214,13 +242,14 @@
         found: this.found,
         dropped: this.dropped,
         bgLast: this.bgLast,
-        // Background search: every learnFrames frames (30 s) after learning
-        bgIn: this.learned ? Math.max(0, Math.ceil((this.learnFrames - this.frames) / 2)) : null,
+        // Background search: every BG_FRAMES frames (30 s) after learning
+        bgIn: this.learned ? Math.max(0, Math.ceil((BG_FRAMES - this.frames) / 2)) : null,
         maskBox: this.maskBox,
         persistentPx: this.persistentPx,
         regions: this.regions.map((r) => ({ box: r.box, size: r.ks.length, presence: r.presence, role: r.role, shown: this.shown(r) })),
         logoSwaps: this.logoSwaps,
         noiseDropped: this.noiseDropped,
+        faded: this.faded,
         scorePresence: this.scoreRole ? this.scoreRole.presence : null,
         scoreBox: this.scoreRole ? this.scoreRole.box : null,
         scoreSize: this.scoreRole ? this.scoreRole.ks.length : 0,
@@ -327,6 +356,8 @@
           this.tol[i] = Math.min(MAX_TOL, Math.max(LUMA_TOL, TOL_SD * Math.sqrt(Math.max(0, this.looseLuma2[i] / c - mean * mean))));
         }
         this.inMask[i] = 1;
+        this.conf[i] = 1;
+        this.addedAt[i] = this.tick;
       }
       this.setMask(mask, tplLuma, tplEdge);
     }
@@ -390,13 +421,18 @@
         // The group of graphics with the biggest box is the scoreboard (graphics not apart from each other form
         // a group: a score bar is often learned as several boxes, each smaller than the logo), unless it's the
         // only graphic and logo-sized. Everything apart from it is a square: the logo once picked stays the
-        // logo (see trackGraphics()), otherwise the smallest compact one is, one near a corner first.
+        // logo (see trackGraphics()), otherwise the smallest compact one is, one near a corner first. With no
+        // compact one (a wide wordmark), the smallest steady square: a graphic apart from the scoreboard that
+        // stays on is most likely the channel logo.
         let logo = this.logoBox ? rs.find((r) => overlaps(r.box, this.logoBox)) : null;
         score = this.mainGroup(rs.filter((r) => r !== logo));
         const squares = rs.filter((r) => r !== logo && !score.includes(r) && score.every((m) => this.apart(r.box, m.box)));
         if (!logo) {
-          logo = squares.filter((r) => this.logoShaped(r, false) && !this.flickery(r))
-            .sort((a, b) => this.logoShaped(b) - this.logoShaped(a) || boxArea(a.box) - boxArea(b.box))[0] || null;
+          const smallest = (list) => list.sort((a, b) => this.logoShaped(b) - this.logoShaped(a) || boxArea(a.box) - boxArea(b.box))[0] || null;
+          // The logo is always much smaller than the scoreboard, pixel-wise (LOGO_MAX_SHARE of it).
+          const scorePx = score.reduce((n, r) => n + r.ks.length, 0);
+          const steady = squares.filter((r) => !this.flickery(r) && (!scorePx || r.ks.length <= LOGO_MAX_SHARE * scorePx));
+          logo = smallest(steady.filter((r) => this.logoShaped(r, false))) || smallest(steady);
           if (!logo && rs.length === 1 && this.logoShaped(rs[0]) && rs[0].ks.length < SMALL_MASK) {
             logo = rs[0];
             score = [];
@@ -555,7 +591,9 @@
       const noise = rs.filter((r) => r !== steadiest && this.flickery(r));
       const logo = rs.find((r) => r.role === 'logo');
       const squares = rs.filter((r) => (r.role === 'square' || r.role === 'logo') && !noise.includes(r));
-      const best = squares.filter((r) => r !== logo && this.logoShaped(r, false) && this.shown(r) != null)
+      const scorePx = rs.reduce((n, r) => n + (r.role === 'score' ? r.ks.length : 0), 0);
+      const best = squares.filter((r) => r !== logo && this.logoShaped(r, false) && this.shown(r) != null &&
+        (!scorePx || r.ks.length <= LOGO_MAX_SHARE * scorePx))
         .sort((a, b) => this.shown(b) - this.shown(a) || boxArea(a.box) - boxArea(b.box))[0];
       const logoShown = logo && !noise.includes(logo) ? this.shown(logo) : -1;
       const swap = best && logoShown != null && this.shown(best) >= logoShown + SQUARE_SWAP ? best : null;
@@ -684,7 +722,7 @@
 
     retry(reason) {
       const attempts = this.attempts;
-      this.reset();
+      this.reset({ quick: true });
       this.attempts = attempts;
       this.failReason = reason;
     }
@@ -811,9 +849,61 @@
           tplEdge[k] += ADAPT * (edges[i] - tplEdge[k]);
         }
       }
-      if (!this.prune(hit) && !this.checkScoreLost()) this.trackGraphics();
+      if (!this.fadeUnsteady(hit, unsure) && !this.prune(hit) && !this.checkScoreLost()) this.trackGraphics();
+    }
+
+    // Updates each learned pixel's confidence and drops the ones that don't keep up with the rest of
+    // their graphic (see CONF_*). Returns true if the mask changed.
+    fadeUnsteady(hit, unsure) {
+      const { mask, conf } = this;
+      this.tick++;
+      for (let k = 0; k < mask.length; k++) {
+        const i = mask[k];
+        if (hit[k]) conf[i] += CONF_ALPHA * (1 - conf[i]);
+        else if (!unsure[k]) conf[i] -= CONF_ALPHA * conf[i]; // can't tell (covered, blends in): holds
+      }
+      if (this.userBoxes || ++this.confTick < CONF_EVERY) return false;
+      this.confTick = 0;
+      const drop = new Set();
+      for (const r of this.regions) {
+        const c = Array.from(r.ks, (k) => conf[mask[k]]).sort((a, b) => a - b);
+        const ref = c[Math.min(c.length - 1, Math.floor(CONF_REF_PCT * c.length))];
+        if (ref < CONF_REF_MIN) continue;
+        for (const k of r.ks) if (conf[mask[k]] < CONF_KEEP * ref) drop.add(k);
+      }
+      if (!drop.size) return false;
+      this.faded += drop.size;
+      const keep = [];
+      for (let k = 0; k < mask.length; k++) if (!drop.has(k)) keep.push(k);
+      this.keepInMask(keep);
+      return true;
     }
   }
+
+  // Learned pixel i, for the debug preview: has it kept matching for minutes (true), or how sure is it
+  // still (its confidence, 0..1; it fades out below CONF_KEEP of its graphic's level).
+  // While learning, for the debug preview: how close each pixel is to being learned, from the frames so
+  // far (1 = it would be learned if learning ended now). Something that stood still only for a while
+  // (a studio shot) drops as the frames go on. Only inside the video area found so far; null too early.
+  OverlayDetector.prototype.candidates = function () {
+    const n = this.frames - 1;
+    if (this.learned || n < 4) return null;
+    const rect = this.findVideoRect();
+    if (!rect) return null;
+    const { w, stillCount, sharpCount } = this;
+    const out = [];
+    for (let y = rect.y0; y < rect.y1; y++) for (let x = rect.x0; x < rect.x1; x++) {
+      const i = y * w + x;
+      if (this.ignore[i]) continue;
+      const level = Math.min(1, stillCount[i] / (STILL_FRAC * n), sharpCount[i] / (SHARP_FRAC * n));
+      if (level >= 0.4) out.push([i, level]);
+    }
+    return { rect, pixels: out };
+  };
+
+  OverlayDetector.prototype.pixelProven = function (i) {
+    return this.conf[i] >= PROVEN && this.tick - this.addedAt[i] >= PROVEN_FRAMES;
+  };
 
   function boxArea(b) {
     return (b.x1 - b.x0) * (b.y1 - b.y0);

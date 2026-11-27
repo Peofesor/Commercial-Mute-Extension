@@ -7,12 +7,28 @@
   if (window.__commercialMuteBadge) return;
   window.__commercialMuteBadge = true;
 
+  // Reloading the extension cuts the badge already on the page off from it: it stays, frozen in its last
+  // state (e.g. "Commercial: muted"), and the detector would learn it as a graphic. This injection runs
+  // apart from it, so it removes it; an orphaned badge also removes itself (alive()).
+  const MARKER = 'data-commercial-mute-badge';
+  const removeOrphans = () => {
+    for (const el of document.querySelectorAll(`[${MARKER}]`)) if (el !== host) el.remove();
+  };
+  const alive = () => {
+    try {
+      return !!chrome.runtime?.id;
+    } catch {
+      return false;
+    }
+  };
+
   const FLASH_MS = 3500;
   let state = null;
   let flash = null;
   let flashTimer = null;
 
   const host = document.createElement('div');
+  host.setAttribute(MARKER, '');
   host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647; top: 16px; right: 16px;';
   const root = host.attachShadow({ mode: 'closed' });
   root.innerHTML = `
@@ -71,9 +87,10 @@
   }
 
   function place() {
-    const c = container();
+    const c = alive() ? container() : null; // orphaned (extension reloaded): gone for good
     if (!c) host.remove();
     else if (host.parentNode !== c) c.appendChild(host);
+    if (c) removeOrphans();
   }
 
   function render() {
@@ -89,7 +106,7 @@
       box.classList.add('muted');
       icon.textContent = '🔇';
       title.textContent = state.markedAd ? 'Marked as ad: muted' : state.override === 'manual' ? 'Muted (by you)' : 'Commercial: muted';
-      sub.textContent = 'Alt+Shift+M to unmute';
+      sub.textContent = flash || 'Alt+Shift+M to unmute'; // e.g. the break music didn't start
       btns.append(button('Unmute', 'toggle', true), button('Wrong!', 'wrong'), button('Pause auto', 'pause'));
     } else if (flash) {
       icon.textContent = '🔊';
@@ -136,7 +153,7 @@
     flashTimer = setTimeout(() => {
       flash = null;
       render();
-    }, FLASH_MS);
+    }, text.length > 45 ? 2.5 * FLASH_MS : FLASH_MS); // longer notes need longer to read
   }
 
   chrome.runtime.onMessage.addListener((msg) => {
@@ -150,5 +167,16 @@
     render();
   });
 
-  document.addEventListener('fullscreenchange', render);
+  // While a tab is captured, Chrome keeps page fullscreen inside the tab (taskbar and address bar stay
+  // visible). The top frame tells the service worker, which puts the whole window into fullscreen.
+  // The top document's fullscreenElement is set even when a player iframe went fullscreen.
+  function reportFullscreen() {
+    if (window !== window.top) return;
+    chrome.runtime.sendMessage({ target: 'sw', type: 'page-fullscreen', on: !!document.fullscreenElement }).catch(() => {});
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    render();
+    reportFullscreen();
+  });
 })();

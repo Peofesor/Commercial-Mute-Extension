@@ -25,10 +25,10 @@
   <section class="top">
     <figure>
       <div class="frameWrap">
-        <img id="frame" alt="Captured frame with learned video area (blue) and scoreboard mask (red)">
+        <img id="frame" alt="Captured frame with learned video area (blue) and learned graphics (orange / red)">
         <canvas id="draw"></canvas>
       </div>
-      <figcaption>Blue: video area · Red: learned graphics · Yellow box: scoreboard · Magenta box: channel logo · Green: unchanged for 40 s+</figcaption>
+      <figcaption>Blue: video area (only when it doesn't fill the frame) ·Orange: being learned / still being checked (fades while it doesn't keep matching) · Red: kept matching for 2 min+ · Yellow box: scoreboard · Magenta box: channel logo · Green: unchanged for 40 s+</figcaption>
       <div class="boxbar">
         <button id="editBoxes" title="Move, resize, relabel or delete the detected boxes">Edit boxes</button>
         <span id="editTools" hidden>

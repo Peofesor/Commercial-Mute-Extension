@@ -7,7 +7,10 @@
     youtubeUrl: '',
     spotifyUrl: '',
     tab: null, // { id, url, title } for mode 'tab'
-    switchTab: true, // switch to the music tab (only when you were watching the stream tab)
+    // Switch to the music tab (only when you were watching the stream tab). Off: you stay on the muted
+    // stream and the music plays in the background. (Was 'switchTab', on by default; renamed so
+    // everyone starts with it off.)
+    switchToMusic: false,
     returnToGame: true, // switch back when the game is back (only if you're still on that tab)
     pauseOnReturn: true,
     closeOnReturn: false, // close the tab it opened (otherwise it's reused next break)
@@ -17,11 +20,11 @@
   const BREAK_MODES = [
     { id: 'none', label: 'Just mute', desc: 'Nothing else happens. The default.' },
     { id: 'youtube', label: 'YouTube video or playlist', media: true, field: 'youtubeUrl',
-      placeholder: 'https://www.youtube.com/watch?v=…', desc: 'Opens it in a tab next to the game and plays it. Paused when the game is back, resumed next break.' },
+      placeholder: 'https://www.youtube.com/watch?v=…', desc: 'Opens it in a tab next to the game and plays it, while you stay on the muted stream. Paused when the game is back, resumed next break.' },
     { id: 'spotify', label: 'Spotify playlist, album or podcast', media: true, field: 'spotifyUrl',
-      placeholder: 'https://open.spotify.com/playlist/…', desc: 'Opens the Spotify web player and presses play. You need to be signed in to open.spotify.com.' },
+      placeholder: 'https://open.spotify.com/playlist/…', desc: 'Opens the Spotify web player in a tab next to the game and presses play, while you stay on the muted stream. You need to be signed in to open.spotify.com.' },
     { id: 'tab', label: 'A tab you already have open', media: true,
-      desc: 'Switches to it and resumes whatever it was playing (YouTube Music, SoundCloud, Twitch, a podcast…). Most reliable: start it once yourself, then it resumes on its own.' },
+      desc: 'Resumes whatever it was playing (YouTube Music, SoundCloud, Twitch, a podcast…). Most reliable: start it once yourself, then it resumes on its own.' },
   ];
 
   async function getBreakSettings() {

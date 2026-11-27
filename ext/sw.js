@@ -96,6 +96,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     await chrome.storage.session.set({ active: { tabId: tab.id, url: pageKey(tab.url) }, lastError: null });
     await chrome.action.setTitle({ title: 'Commercial Mute: running (click to stop, right-click for debug panel)' });
     await injectBadge(tab.id);
+    queueBreak(() => prepareBreakTab(tab.id)); // music tab ready before the first break
   } catch (err) {
     await showError(err);
   }
@@ -162,11 +163,33 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   } else if (msg.type === 'break-test' && sender.tab) {
     // Options page "Try it": the options tab plays the part of the stream.
     queueBreak(() => (msg.on ? startBreak(sender.tab.id) : endBreak()));
+  } else if (msg.type === 'page-fullscreen' && sender.tab) {
+    pageFullscreen(sender.tab, msg.on);
   } else if (msg.type === 'state') {
     if ('autoEnabled' in msg) chrome.storage.local.set({ autoEnabled: msg.autoEnabled });
     relayState(msg);
   }
 });
+
+// A captured tab's page fullscreen stays inside the tab ("fullscreen within tab"), so the taskbar and
+// address bar stay visible. Put the window itself into fullscreen while the page is, then put it back.
+async function pageFullscreen(tab, on) {
+  const { fsWindow = null } = await chrome.storage.session.get('fsWindow');
+  if (on) {
+    const { active } = await getState();
+    if (!active || active.tabId !== tab.id) return;
+    const win = await chrome.windows.get(tab.windowId).catch(() => null);
+    if (!win || win.state === 'fullscreen') return; // already fullscreen (e.g. F11): leave it as the user set it
+    await chrome.storage.session.set({ fsWindow: { windowId: win.id, tabId: tab.id, prevState: win.state } });
+    await chrome.windows.update(win.id, { state: 'fullscreen' }).catch(() => {});
+  } else if (fsWindow && fsWindow.tabId === tab.id) {
+    await chrome.storage.session.set({ fsWindow: null });
+    const win = await chrome.windows.get(fsWindow.windowId).catch(() => null);
+    if (win && win.state === 'fullscreen') {
+      await chrome.windows.update(win.id, { state: fsWindow.prevState || 'normal' }).catch(() => {});
+    }
+  }
+}
 
 chrome.windows.onRemoved.addListener(async (windowId) => {
   const { debugWindowId } = await getState();

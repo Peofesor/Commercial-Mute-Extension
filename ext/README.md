@@ -19,7 +19,7 @@ replays, interviews and the halftime show, which you still get to hear.
 2. Click the extension icon. A short message on the stream says it's learning the scoreboard.
    The toolbar badge shows **ON**.
    - The tab's sound now plays through the extension. That's how it can mute while still listening.
-3. After about 30 s of game footage you'll see "Scoreboard learned: auto-mute is active". From then on:
+3. After about 1 minute of game footage you'll see "Scoreboard learned: auto-mute is active". From then on:
    - **Commercial:** the tab fades to silent. A badge appears top-right with **Unmute**, **Wrong!**
      and **Pause auto**, and the toolbar badge shows **MUTE**.
    - **Game back:** sound fades back in, with a short "Back to the game" note.
@@ -118,7 +118,7 @@ The timings in `DEFAULTS` at the top of `detector.js` were tuned on three labele
 | `badge.js` | On-screen badge in the stream tab (Shadow DOM, all frames, fullscreen-aware) |
 | `debug.*` | Live debug panel |
 | `break-actions.js` | Break action settings and the list of choices (shared by the options page and service worker) |
-| `break-runner.js` | Runs the break action: opens/switches to the music tab and plays/pauses it |
+| `break-runner.js` | Runs the break action: plays the music tab in the background (or switches to it, if turned on), fading in and out |
 | `options.*` | "During commercials" options page |
 | `vendor/`, `model/` | TensorFlow.js 4.22, Tesseract.js 5.1 and the YAMNet model (bundled, no network needed) |
 

@@ -139,7 +139,7 @@ async function start(streamId, title, tabId, autoEnabled, url) {
   controller.takeEvents();
   pushState({
     flash: resume ? 'Commercial Mute is on: using what it learned about this stream'
-      : 'Commercial Mute is on: learning the scoreboard (about 30 s of game)',
+      : 'Commercial Mute is on: learning the scoreboard (about 1 min of game)',
   });
 
   s.timers.push(setInterval(() => sampleFrame(), FRAME_INTERVAL_MS));
@@ -282,8 +282,9 @@ function sampleFrame() {
   if (size !== lastVideoSize) {
     // Tab layout/size changed (e.g. fullscreen toggled): the learned scoreboard position is invalid,
     // but the game still sounds the same, so the audio profile and team names are kept.
+    // Already learned: relearn quickly. Still in the first learning: start it over, just as long.
     if (lastVideoSize) {
-      overlay.reset();
+      overlay.reset({ quick: overlay.learned });
       lastOcrLearn = 0;
     }
     lastVideoSize = size;
@@ -345,8 +346,10 @@ async function sampleAudio(s) {
       const res = await audioClassifier.classify(samples);
       const v = lastVision;
       // Only learn the game sound while the scoreboard is up: the network logo alone also shows up
-      // in the network's promos during breaks, and stays on in studio segments.
-      const isGame = !!(v && v.learned && v.scorePresence >= 0.7);
+      // in the network's promos during breaks, and stays on in studio segments. Or during the first
+      // learning, which is trusted to be the game: otherwise a break right after it has no game sound
+      // to compare with, and only mutes once the scoreboard has been gone for 40 s.
+      const isGame = !!(v && ((v.learned && v.scorePresence >= 0.7) || (v.trusted && !v.frozen && rmsDb > -50)));
       const { sim, audioGame } = audioProfile.observe(res.embedding, isGame, rmsDb);
       const show = showProfile.observe(res.embedding, controller.learningShow, rmsDb);
       if (isGame && gameTick++ % 2 === 0) banks.add('game', res.embedding);
@@ -422,7 +425,7 @@ function record() {
   else if (d.gameAudio != null && d.gameAudio >= LOST_GAME_AUDIO) lostSecs++;
   if (lostSecs >= LOST_SCOREBOARD_S) {
     lostSecs = 0;
-    overlay.reset();
+    overlay.reset({ quick: true });
     lastOcrLearn = 0;
     pushState({ flash: 'Scoreboard moved: relearning it' });
   }
@@ -461,6 +464,7 @@ function record() {
     learned: signals.learned,
     frozen: !!v.frozen,
     learnProgress: v.progress ?? 0,
+    learnSecs: v.learnSecs ?? null,
     failReason: v.failReason ?? null,
     maskSize: v.maskSize ?? 0,
     complete: !!v.complete,
@@ -480,6 +484,7 @@ function record() {
     regions: v.regions ? v.regions.map((r) => ({ size: r.size, role: r.role, presence: r.presence == null ? null : Math.round(r.presence * 100) / 100, shown: r.shown == null ? null : Math.round(r.shown * 100) / 100, box: r.box })) : null,
     logoSwaps: v.logoSwaps ?? 0,
     noiseDropped: v.noiseDropped ?? 0,
+    faded: v.faded ?? 0,
     absentSecs: d.absentSecs,
     rmsDb: signals.rmsDb,
     crowd: signals.crowd,
@@ -526,12 +531,28 @@ function sendPreview() {
   previewCtx.drawImage(frameCanvas, 0, 0);
   const img = previewCtx.getImageData(0, 0, FRAME_W, FRAME_H);
   const mask = overlay.mask;
+  // Learned pixels: red once they've kept matching for minutes; until then orange, blending into the
+  // picture as their confidence drops (they're dropped when it's far below the rest of their graphic).
   if (mask) {
     for (let k = 0; k < mask.length; k++) {
-      const p = mask[k] * 4;
-      img.data[p] = 255;
-      img.data[p + 1] = 40;
-      img.data[p + 2] = 40;
+      const i = mask[k], p = i * 4;
+      const proven = overlay.pixelProven(i);
+      const [r, g, b] = proven ? [255, 40, 40] : [255, 170, 0];
+      const a = proven ? 1 : 0.2 + 0.8 * overlay.conf[i];
+      img.data[p] += a * (r - img.data[p]);
+      img.data[p + 1] += a * (g - img.data[p + 1]);
+      img.data[p + 2] += a * (b - img.data[p + 2]);
+    }
+  }
+  // Still learning: the pixels on their way to being learned, orange as strong as they are close to it.
+  // What stood still only for a while fades as learning goes on.
+  const cand = overlay.candidates();
+  if (cand) {
+    for (const [i, level] of cand.pixels) {
+      const p = i * 4, a = level * level;
+      img.data[p] += a * (255 - img.data[p]);
+      img.data[p + 1] += a * (170 - img.data[p + 1]);
+      img.data[p + 2] += a * (0 - img.data[p + 2]);
     }
   }
   // Persistent graphics (40 s+ unchanged) in green.
@@ -557,8 +578,10 @@ function sendPreview() {
     previewCtx.strokeStyle = g.role === 'logo' ? '#f5f' : g.role === 'score' ? '#fd3' : '#999';
     previewCtx.strokeRect(b.x0 - 1.5, b.y0 - 1.5, b.x1 - b.x0 + 2, b.y1 - b.y0 + 2);
   }
-  const r = overlay.rect;
-  if (r) {
+  // The video area, only when it's part of the tab (not fullscreen): there it shows whether the right
+  // part of the page was found. Filling the frame (a few px trimmed at the edges), it says nothing.
+  const r = overlay.rect || (cand && cand.rect);
+  if (r && (r.x1 - r.x0) * (r.y1 - r.y0) < 0.9 * FRAME_W * FRAME_H) {
     previewCtx.strokeStyle = '#3cf';
     previewCtx.lineWidth = 1;
     previewCtx.strokeRect(r.x0 + 0.5, r.y0 + 0.5, r.x1 - r.x0, r.y1 - r.y0);
@@ -593,9 +616,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       stop();
       sendResponse({ ok: true });
       break;
+    case 'flash': // a note from the service worker (e.g. the break music didn't start)
+      pushState({ flash: msg.text });
+      sendResponse({ ok: true });
+      break;
     case 'relearn':
       // Scoreboard only: the learned game sound and your corrections stay.
-      overlay.reset();
+      overlay.reset({ quick: true });
       lastOcrLearn = 0;
       sendResponse({ ok: true });
       break;

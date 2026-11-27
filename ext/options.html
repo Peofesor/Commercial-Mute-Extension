@@ -19,9 +19,11 @@
   <fieldset id="modes" aria-label="What happens during a commercial"></fieldset>
 
   <section id="tabOptions" class="group" hidden>
-    <h2>Switching tabs</h2>
-    <label class="check"><input type="checkbox" data-key="switchTab"> Switch to it when the break starts
-      <span class="hint">Only if you're watching the game tab at that moment. Switching leaves the player's fullscreen.</span></label>
+    <h2>Music tab</h2>
+    <label class="check"><input type="checkbox" data-key="switchToMusic"> Switch to it when the break starts
+      <span class="hint">Off: you stay on the muted stream and the music plays in the background, fading in and out.
+        Chrome only plays media in a tab that has been on screen once, so the first break may show the music tab
+        for a moment. Switching leaves the player's fullscreen.</span></label>
     <label class="check"><input type="checkbox" data-key="returnToGame"> Switch back to the game when it's back
       <span class="hint">Only if you're still on that tab, so it won't pull you away from something else.</span></label>
     <label class="check" data-media><input type="checkbox" data-key="pauseOnReturn"> Pause it when the game is back</label>

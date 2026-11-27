@@ -84,10 +84,10 @@ function showRecord(r) {
     : r.learned
     ? r.complete === false
       ? `only the channel logo so far · still looking for the scoreboard · ${r.maskSize} px`
-      : `learned · scoreboard ${r.scoreSize ?? r.maskSize} px · ${r.logoSize ? `logo ${r.logoSize} px` : 'no logo yet'}`
+      : `learned · scoreboard ${r.scoreSize ?? r.maskSize} px · ${r.logoSize ? `logo ${r.logoSize} px` : 'no logo yet'}${r.faded ? ` · ${r.faded} px faded out` : ''}`
     : r.failReason
       ? `${r.failReason} (${fmtPct(r.learnProgress)})`
-      : `learning… ${fmtPct(r.learnProgress)}`;
+      : `learning… ${fmtPct(r.learnProgress)}${r.learnSecs ? ` · about ${r.learnSecs >= 60 ? `${Math.ceil(r.learnSecs / 60)} min` : `${r.learnSecs} s`} left` : ''}`;
 
   if (r.boxLearning) $('drawHint').textContent = 'Learning the drawn box: keep it on screen for 5 s…';
   else if (boxWasLearning) $('drawHint').textContent = r.boxFound ? `Drawn box learned (${r.boxFound} px)` : 'Nothing steady found in the drawn box: was it on screen?';

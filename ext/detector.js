@@ -375,7 +375,9 @@
         const c = this.cfg;
         const soundBack = vis && logo != null && logo < c.logoGone ? back(c.unmuteLogoGoneS) >= c.unmuteLogoGoneS
           : vis && logo != null && logo >= c.logoPart ? back(c.unmuteLogoWindowS) >= c.unmuteLogoNeed
-          : s.adReady === false ? back(c.unmuteLogoGoneS) >= c.coldUnmuteNeed
+          // Ads not learned yet, or no logo to go by (none learned, or ignored): a talky ad sounds like
+          // commentary for a few seconds, so the sound has to be back longer.
+          : s.adReady === false || logo == null ? back(c.unmuteLogoGoneS) >= c.coldUnmuteNeed
           : back(c.unmuteWindowS) >= c.unmuteNeed;
         // No game sound learned yet: only the scoreboard can tell the game is back.
         const showBack = gameAudio != null && soundBack;
